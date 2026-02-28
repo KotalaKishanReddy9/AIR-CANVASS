@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Air Canvas — Hand Tracking Drawing</title>
+    
+    <!-- Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe CDNs -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --panel-bg: rgba(30, 41, 59, 0.8);
+            --primary: #0ea5e9;
+            --primary-glow: rgba(14, 165, 233, 0.5);
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --border-color: rgba(255, 255, 255, 0.1);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Rajdhani', sans-serif;
+            user-select: none;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Loading Screen */
+        #loading-screen {
+            position: fixed;
+            inset: 0;
+            background: var(--bg-color);
+            z-index: 9999;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 0.5s ease;
+        }
+        .loader-spinner {
+            width: 60px;
+            height: 60px;
+            border: 4px solid var(--border-color);
+            border-top-color: var(--primary);
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+        .loader-text {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 1.5rem;
+            letter-spacing: 2px;
+            color: var(--primary);
+        }
+        .loader-subtext {
+            color: var(--text-muted);
+            margin-top: 10px;
+        }
+
+        /* Header */
+        header {
+            padding: 15px 30px;
+            background: var(--panel-bg);
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            backdrop-filter: blur(10px);
+            z-index: 10;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        .brand h1 {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 1.5rem;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: white;
+            text-shadow: 0 0 10px var(--primary-glow);
+        }
+        .instructions {
+            background: rgba(14, 165, 233, 0.1);
+            border: 1px solid var(--primary);
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            color: var(--primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .instructions span {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            background: var(--primary);
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(14,165,233, 0.7); }
+            70% { box-shadow: 0 0 0 10px rgba(14,165,233, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(14,165,233, 0); }
+        }
+
+        /* Main Workspace */
+        .workspace {
+            flex: 1;
+            position: relative;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+            background: #000;
+        }
+
+        .canvas-container {
+            position: relative;
+            /* Force 16:9 aspect ratio maxing out window size */
+            width: 100%;
+            height: 100%;
+            max-width: calc(100vh * 16 / 9);
+            max-height: calc(100vw * 9 / 16);
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+        }
+
+        /* Video feed (mirrored) */
+        #webcam {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+            opacity: 0.4; /* Dim video to make drawing pop */
+            filter: grayscale(30%);
+            z-index: 1;
+        }
+
+        /* Canvases */
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        #drawing-canvas { z-index: 2; }
+        #cursor-canvas { z-index: 3; }
+
+        /* Toolbar */
+        .toolbar {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: var(--panel-bg);
+            backdrop-filter: blur(15px);
+            border: 1px solid var(--border-color);
+            padding: 15px 30px;
+            border-radius: 50px;
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            z-index: 10;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+
+        /* Controls */
+        .tool-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding-right: 20px;
+            border-right: 1px solid var(--border-color);
+        }
+        .tool-group:last-child {
+            border-right: none;
+            padding-right: 0;
+        }
+
+        .color-btn {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .color-btn:hover { transform: scale(1.1); }
+        .color-btn.active {
+            border-color: white;
+            box-shadow: 0 0 15px currentColor;
+            transform: scale(1.15);
+        }
+
+        /* FIXED: Added 'appearance: none;' for compatibility */
+        .brush-size-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100px;
+            height: 6px;
+            background: rgba(255,255,255,0.2);
+            border-radius: 3px;
+            outline: none;
+        }
+        
+        /* FIXED: Added 'appearance: none;' for compatibility */
+        .brush-size-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: white;
+            cursor: pointer;
+        }
+
+        .btn {
+            background: rgba(255,255,255,0.1);
+            border: 1px solid rgba(255,255,255,0.2);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 1rem;
+            font-weight: 600;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn:hover {
+            background: rgba(255,255,255,0.2);
+        }
+        .btn.active {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: #000;
+        }
+        .btn-danger {
+            background: rgba(239, 68, 68, 0.2);
+            color: #fca5a5;
+            border-color: rgba(239, 68, 68, 0.3);
+        }
+        .btn-danger:hover {
+            background: rgba(239, 68, 68, 0.4);
+            color: white;
+        }
+
+        /* Status overlay */
+        .status-overlay {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.6);
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-family: 'Orbitron', monospace;
+            font-size: 0.9rem;
+            color: var(--primary);
+            z-index: 10;
+            border: 1px solid var(--border-color);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loading Screen -->
+    <div id="loading-screen">
+        <div class="loader-spinner"></div>
+        <div class="loader-text">AIR CANVAS</div>
+        <div class="loader-subtext" id="loading-status">Loading ML Models...</div>
+    </div>
+
+    <!-- Header -->
+    <header>
+        <div class="brand">
+            <span style="font-size: 24px;">🎨</span>
+            <h1>AIR CANVAS</h1>
+        </div>
+        <div class="instructions">
+            <span></span> Pinch Index & Thumb to Draw
+        </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+        <div class="canvas-container" id="canvas-container">
+            <!-- Video Feed -->
+            <video id="webcam" autoplay playsinline></video>
+            
+            <!-- Drawing Canvas (Persists strokes) -->
+            <canvas id="drawing-canvas"></canvas>
+            
+            <!-- Cursor Canvas (Shows hand location & pinch status) -->
+            <canvas id="cursor-canvas"></canvas>
+        </div>
+        
+        <div class="status-overlay" id="status-display">STANDBY</div>
+
+        <!-- Toolbar -->
+        <div class="toolbar">
+            <!-- Colors -->
+            <div class="tool-group" id="color-palette">
+                <!-- Colors injected via JS -->
+            </div>
+            
+            <!-- Brush Size -->
+            <div class="tool-group">
+                <span style="font-size: 1.2rem;">🖌️</span>
+                <input type="range" class="brush-size-slider" id="brush-size" min="2" max="40" value="8">
+            </div>
+
+            <!-- Actions -->
+            <div class="tool-group">
+                <button class="btn" id="btn-eraser">🧹 Eraser</button>
+                <button class="btn btn-danger" id="btn-clear">🗑️ Clear</button>
+                <button class="btn" id="btn-save">💾 Save</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. DOM Elements & State ---
+        const videoElement = document.getElementById('webcam');
+        const drawingCanvas = document.getElementById('drawing-canvas');
+        const drawingCtx = drawingCanvas.getContext('2d');
+        const cursorCanvas = document.getElementById('cursor-canvas');
+        const cursorCtx = cursorCanvas.getContext('2d');
+        const container = document.getElementById('canvas-container');
+        const loadingScreen = document.getElementById('loading-screen');
+        const statusDisplay = document.getElementById('status-display');
+        
+        // Settings State
+        let isDrawing = false;
+        let isEraser = false;
+        let lastX = 0;
+        let lastY = 0;
+        let currentColor = '#0ea5e9'; // Default Primary
+        let currentBrushSize = 8;
+        
+        // Smoothing buffer
+        let pointsBuffer = [];
+        
+        // Predefined Colors
+        const colors = [
+            '#ffffff', // White
+            '#ef4444', // Red
+            '#f59e0b', // Orange
+            '#eab308', // Yellow
+            '#22c55e', // Green
+            '#0ea5e9', // Blue
+            '#a855f7', // Purple
+            '#ec4899'  // Pink
+        ];
+
+        // --- 2. Initialization & UI Setup ---
+        
+        // Initialize Toolbar
+        function initToolbar() {
+            const palette = document.getElementById('color-palette');
+            colors.forEach((color, index) => {
+                const btn = document.createElement('div');
+                btn.className = 'color-btn';
+                if(color === currentColor) btn.classList.add('active');
+                btn.style.backgroundColor = color;
+                btn.style.color = color; // For shadow glow matching
+                btn.onclick = () => {
+                    currentColor = color;
+                    isEraser = false;
+                    document.getElementById('btn-eraser').classList.remove('active');
+                    document.querySelectorAll('.color-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                };
+                palette.appendChild(btn);
+            });
+
+            // Brush Size
+            document.getElementById('brush-size').addEventListener('input', (e) => {
+                currentBrushSize = parseInt(e.target.value);
+            });
+
+            // Buttons
+            document.getElementById('btn-clear').addEventListener('click', () => {
+                drawingCtx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            });
+            
+            document.getElementById('btn-eraser').addEventListener('click', (e) => {
+                isEraser = true;
+                e.target.classList.add('active');
+                document.querySelectorAll('.color-btn').forEach(b => b.classList.remove('active'));
+            });
+
+            document.getElementById('btn-save').addEventListener('click', saveCanvas);
+        }
+
+        // Match internal canvas resolution to actual displayed pixel size for sharp lines
+        function resizeCanvases() {
+            const rect = container.getBoundingClientRect();
+            // Using a higher resolution internal canvas to avoid pixelation
+            const pixelRatio = window.devicePixelRatio || 1;
+            
+            // Set internal resolution
+            drawingCanvas.width = rect.width * pixelRatio;
+            drawingCanvas.height = rect.height * pixelRatio;
+            cursorCanvas.width = rect.width * pixelRatio;
+            cursorCanvas.height = rect.height * pixelRatio;
+            
+            // Scale context to match CSS dimensions
+            drawingCtx.scale(pixelRatio, pixelRatio);
+            cursorCtx.scale(pixelRatio, pixelRatio);
+            
+            // Re-apply styles after resize
+            drawingCtx.lineCap = 'round';
+            drawingCtx.lineJoin = 'round';
+        }
+
+        window.addEventListener('resize', () => {
+            // Save current drawing
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = drawingCanvas.width;
+            tempCanvas.height = drawingCanvas.height;
+            tempCanvas.getContext('2d').drawImage(drawingCanvas, 0, 0);
+            
+            resizeCanvases();
+            
+            // Restore drawing (scaled)
+            drawingCtx.drawImage(tempCanvas, 0, 0, tempCanvas.width, tempCanvas.height, 0, 0, drawingCanvas.width / (window.devicePixelRatio || 1), drawingCanvas.height / (window.devicePixelRatio || 1));
+        });
+
+        function saveCanvas() {
+            // Create a temporary canvas with a solid black background
+            const exportCanvas = document.createElement('canvas');
+            exportCanvas.width = drawingCanvas.width;
+            exportCanvas.height = drawingCanvas.height;
+            const ctx = exportCanvas.getContext('2d');
+            
+            // Fill black background
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+            
+            // Draw lines on top
+            ctx.drawImage(drawingCanvas, 0, 0);
+            
+            // Trigger download
+            const link = document.createElement('a');
+            link.download = 'air-canvas-art.png';
+            link.href = exportCanvas.toDataURL('image/png');
+            link.click();
+        }
+
+        // --- 3. MediaPipe Core Logic ---
+        
+        // Calculate distance between two points (normalized)
+        function calculateDistance(point1, point2) {
+            return Math.sqrt(Math.pow(point1.x - point2.x, 2) + Math.pow(point1.y - point2.y, 2));
+        }
+
+        function onResults(results) {
+            // Hide loading screen on first frame
+            if(loadingScreen.style.opacity !== '0') {
+                loadingScreen.style.opacity = '0';
+                setTimeout(() => loadingScreen.style.display = 'none', 500);
+                resizeCanvases(); // Initial size setup
+            }
+
+            // Clear cursor layer
+            const rect = container.getBoundingClientRect();
+            cursorCtx.clearRect(0, 0, rect.width, rect.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                statusDisplay.innerText = "HAND DETECTED";
+                statusDisplay.style.color = "#22c55e";
+
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Index Finger Tip (8) & Thumb Tip (4)
+                const indexTip = landmarks[8];
+                const thumbTip = landmarks[4];
+                
+                // Map coordinates. 
+                // IMPORTANT: Since video is mirrored via CSS scaleX(-1), 
+                // we must invert the X coordinate in JS so the drawing matches the physical finger position visually.
+                const px = (1 - indexTip.x) * rect.width;
+                const py = indexTip.y * rect.height;
+                
+                // Calculate pinch distance in normalized coordinates
+                const pinchDistance = calculateDistance(indexTip, thumbTip);
+                const isPinching = pinchDistance < 0.05; // 0.05 is a good threshold for "pinched"
+
+                // Draw Cursor Overlay
+                cursorCtx.beginPath();
+                cursorCtx.arc(px, py, currentBrushSize / 2 + (isPinching ? 0 : 5), 0, 2 * Math.PI);
+                cursorCtx.lineWidth = 2;
+                
+                if (isEraser) {
+                    cursorCtx.strokeStyle = '#ffffff';
+                    cursorCtx.fillStyle = 'rgba(255,255,255,0.5)';
+                } else {
+                    cursorCtx.strokeStyle = currentColor;
+                    cursorCtx.fillStyle = currentColor;
+                }
+
+                if (isPinching) {
+                    cursorCtx.fill(); // Solid circle when drawing
+                } else {
+                    cursorCtx.stroke(); // Hollow circle when hovering
+                }
+
+                // --- Drawing Logic ---
+                if (isPinching) {
+                    if (!isDrawing) {
+                        // Just started pinching
+                        isDrawing = true;
+                        pointsBuffer = [{x: px, y: py}];
+                    } else {
+                        // Continue drawing - Smooth line logic
+                        pointsBuffer.push({x: px, y: py});
+                        
+                        drawingCtx.beginPath();
+                        
+                        // Eraser mode
+                        if (isEraser) {
+                            drawingCtx.globalCompositeOperation = 'destination-out';
+                            drawingCtx.lineWidth = currentBrushSize * 3; // Eraser is bigger
+                        } else {
+                            drawingCtx.globalCompositeOperation = 'source-over';
+                            drawingCtx.lineWidth = currentBrushSize;
+                            drawingCtx.strokeStyle = currentColor;
+                        }
+
+                        // Basic smoothing: draw line from second-to-last to last point
+                        if (pointsBuffer.length >= 2) {
+                            const p1 = pointsBuffer[pointsBuffer.length - 2];
+                            const p2 = pointsBuffer[pointsBuffer.length - 1];
+                            drawingCtx.moveTo(p1.x, p1.y);
+                            drawingCtx.lineTo(p2.x, p2.y);
+                            drawingCtx.stroke();
+                        }
+                    }
+                } else {
+                    isDrawing = false;
+                    pointsBuffer = []; // reset buffer
+                }
+
+            } else {
+                statusDisplay.innerText = "STANDBY / NO HAND";
+                
+                // FIXED: Wrapped var(--primary) in string quotes to prevent JS parsing error
+                statusDisplay.style.color = "var(--primary)"; 
+                
+                isDrawing = false;
+                pointsBuffer = [];
+            }
+        }
+
+        // --- 4. Boot Sequence ---
+        initToolbar();
+        
+        document.getElementById('loading-status').innerText = 'Initializing MediaPipe...';
+        
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+        
+        hands.onResults(onResults);
+
+        document.getElementById('loading-status').innerText = 'Starting Camera...';
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+        
+        camera.start().catch(err => {
+            document.getElementById('loading-status').innerText = 'Camera access denied or failed.';
+            console.error(err);
+        });
+
+    </script>
+</body>
+</html>
